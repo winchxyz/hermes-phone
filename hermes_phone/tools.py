@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from . import brief as briefmod
 from . import consent, results, safety, states
+from . import mode as modemod
 from . import secrets as secretsmod
 from .store import Store
 
@@ -31,6 +32,7 @@ class DialResult:
     provider_sid: str = ""
     error: str = ""
     answer_url: str = ""  # web phone mode only: the link the user opens to answer
+    conversation_id: str = ""  # ElevenLabs conversation paired with the Twilio SID
 
 
 class Dialer(Protocol):
@@ -81,22 +83,23 @@ class PhoneService:
         if self._dialer is not None and not self._dialer_auto:
             return self._dialer  # injected (tests)
         from . import dialer as dialermod
-        from . import mode as modemod
 
         # Re-resolved on every access: secrets are profile-scoped, so the answer can differ per
         # turn. Dialers read secrets at use time; only the matching kind is reused (web links).
         chosen = modemod.resolve(self.environ)
         if chosen.missing:
             kind = "null"
-        elif chosen.name == modemod.WEB:
-            kind = "web"
         else:
-            kind = "twilio"
+            kind = chosen.name
         if self._dialer is None or self._dialer_kind != kind or kind == "null":
             if kind == "null":
                 self._dialer = NullDialer(configured=False, missing=chosen.missing)
-            elif kind == "web":
+            elif kind == modemod.WEB:
                 self._dialer = dialermod.WebPhoneDialer(self.environ, store=self.store)
+            elif kind == modemod.ELEVENLABS:
+                from .elevenlabs import ElevenLabsDialer
+
+                self._dialer = ElevenLabsDialer(self.environ, store=self.store)
             else:
                 self._dialer = dialermod.TwilioDialer(self.environ)
             self._dialer_kind = kind
@@ -106,8 +109,6 @@ class PhoneService:
     @property
     def mode(self) -> str:
         """``twilio`` or ``web``: how calls are placed with the current environment."""
-        from . import mode as modemod
-
         return modemod.resolve(self.environ).name
 
     @dialer.setter
@@ -257,7 +258,8 @@ def phone_prepare(args: Any, **kwargs: Any) -> str:
         return _error("phone_prepare failed internally.")
 
 
-def _phone_prepare(args: Any, kwargs: Mapping[str, Any], retry_of: str = "") -> str:
+def _phone_prepare(args: Any, kwargs: Mapping[str, Any], retry_of: str = "",
+                   *, show_card: bool = True) -> str:
     if not isinstance(args, dict):
         raise ValueError("arguments must be an object")
     svc = get_service()
@@ -296,7 +298,7 @@ def _phone_prepare(args: Any, kwargs: Mapping[str, Any], retry_of: str = "") -> 
     max_duration = briefmod.clamp_duration(args.get("max_duration_s", default_max), default_max)
 
     allow = safety.check_allowlist(e164, svc.environ)
-    if not allow.ok:
+    if not allow.ok and not (modemod.per_call_destinations(svc.environ) and _session_id(kwargs)):
         return _error(allow.reason, blocked=True)
     quiet = safety.check_quiet_hours(e164, svc.now(), override or not svc.quiet_hours_on())
     if not quiet.ok:
@@ -313,19 +315,23 @@ def _phone_prepare(args: Any, kwargs: Mapping[str, Any], retry_of: str = "") -> 
     call_id = "c" + uuid.uuid4().hex[:8]
     stored = dict(brief, facts_raw=facts, sensitive_requested=requested)
     store = svc.store
+    previous = store.awaiting_for_session(_session_id(kwargs)) if show_card else []
+    if not store.create_call(call_id, state=states.DRAFT, callee_name=callee, number=e164,
+                             number_source=source, goal=goal, brief=stored,
+                             session_id=_session_id(kwargs), retry_of=retry_of):
+        return _error(f"Call {retry_of} already has a retry.")
     # One pending card per chat: a new request replaces older unapproved cards instead of
     # making the user cancel them one by one (live feedback: stale cards blocked new requests).
     superseded = []
-    for row in store.awaiting_for_session(_session_id(kwargs)):
+    for row in previous:
         try:
             states.transition(store, row["id"], states.CANCELED, reason="superseded")
             superseded.append(row["id"])
         except Exception:  # noqa: BLE001 - a racing approval/expiry wins; nothing to replace
             pass
-    store.create_call(call_id, state=states.DRAFT, callee_name=callee, number=e164,
-                      number_source=source, goal=goal, brief=stored,
-                      session_id=_session_id(kwargs), retry_of=retry_of)
     states.transition(store, call_id, states.AWAITING_APPROVAL)
+    if not show_card:
+        return _json(call_id=call_id, state=states.AWAITING_APPROVAL)
 
     card = briefmod.format_card(brief, call_id)
     posted = False
@@ -353,10 +359,11 @@ def _phone_prepare(args: Any, kwargs: Mapping[str, Any], retry_of: str = "") -> 
     )
 
 
-def _phone_prepare_safe(args: Any, kwargs: Mapping[str, Any], retry_of: str = "") -> str:
-    """``phone_prepare`` for internal callers (``/phone retry``): same checks, links the retry."""
+def _phone_prepare_safe(args: Any, kwargs: Mapping[str, Any], retry_of: str = "",
+                        *, show_card: bool = True) -> str:
+    """Prepare a retry using the usual checks, with an optional approval card."""
     try:
-        return _phone_prepare(args, kwargs, retry_of)
+        return _phone_prepare(args, kwargs, retry_of, show_card=show_card)
     except ValueError as exc:
         return _error(str(exc))
     except Exception:  # noqa: BLE001
@@ -392,7 +399,11 @@ def _phone_call(args: Any, kwargs: Mapping[str, Any]) -> str:
     if e164 is None or e164 != number:
         return _error(reason or "Number failed validation.", blocked=True)
     allow = safety.check_allowlist(number, svc.environ)
-    if not allow.ok:
+    approval = store.get_approval(cid) or {}
+    granted = (modemod.per_call_destinations(svc.environ)
+               and approval.get("approved_number") == number
+               and approval.get("session_id") == call.get("origin_session_id"))
+    if not allow.ok and not granted:
         return _error(allow.reason, blocked=True)
     override = bool(call["brief"].get("quiet_hours_override"))
     quiet = safety.check_quiet_hours(number, svc.now(), override or not svc.quiet_hours_on())
@@ -431,8 +442,9 @@ def _phone_call(args: Any, kwargs: Mapping[str, Any]) -> str:
                           outcome="failed")
         return _error(f"Dialing failed: {result.error or 'unknown'}", call_id=cid,
                       state=states.FAILED)
-    if result.provider_sid:
-        store.update_call(cid, provider_sid=result.provider_sid)
+    if result.provider_sid or result.conversation_id:
+        store.update_call(cid, provider_sid=result.provider_sid,
+                          conversation_id=result.conversation_id)
     from . import relay
 
     if result.answer_url:  # web phone mode: the watcher posts the link to this conversation
@@ -504,27 +516,28 @@ SCHEMAS: dict[str, dict] = {
     "phone_prepare": {
         "name": "phone_prepare",
         "description": ("Prepare an outbound phone call and show the user an approval card. "
-                        "Never places a call. Use before phone_call."),
+                        "Never places a call. Follow the phone-calls skill. Use connected "
+                        "contacts to resolve people and verify requested calendar availability "
+                        "before preparing the brief."),
         "parameters": {"type": "object", "properties": {
             "callee_name": {"type": "string",
                             "description": "Who is called, including any person the user "
                                            "named, e.g. \"Dr. Smith's dental office\""},
             "number": {"type": "string", "description": "E.164, e.g. +14155550123"},
             "number_source": {"type": "string",
-                              "description": "'user' or the URL where the number was found"},
+                              "description": "'user', 'saved contact', or the source URL"},
             "goal": {"type": "string",
-                     "description": "One full sentence: what to do, with whom, when."},
+                     "description": "Short spoken opening request. For message relay, "
+                                    "first check that the intended recipient is on the line."},
             "facts_to_share": {"type": "object",
-                               "description": "Include EVERY non-sensitive detail from the "
-                                              "user's request that the callee may need: "
-                                              "person_to_see (the doctor, stylist or contact "
-                                              "the user named), service, date, time window, "
-                                              "party size, booking name. The voice agent "
-                                              "knows nothing else. e.g. {\"person_to_see\":"
-                                              "\"Dr. Smith\",\"service\":\"teeth "
-                                              "whitening\",\"day\":\"tomorrow\","
-                                              "\"time_window\":\"11:00-14:00\","
-                                              "\"name\":\"Winch\"}"},
+                               "description": "Include relevant approved details such as "
+                                              "person_to_see, service, date, time window, "
+                                              "party size and booking name. For scheduling, "
+                                              "use preferred_time and authorized_alternatives "
+                                              "with explicit dates and time zones. Share free "
+                                              "times only and keep calendar event details "
+                                              "private. For message relay, include the exact "
+                                              "message_to_relay and any response to collect."},
             "sensitive_fields": {"type": "array", "items": {"type": "string", "enum": list(
                 consent.SENSITIVE_FIELDS)}, "description": "Fields that need per-call consent"},
             "language": {"type": "string", "default": "en"},

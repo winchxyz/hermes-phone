@@ -53,7 +53,7 @@ Text version: you ask, the agent prepares a card, you approve, the bridge dials 
 - **Kill switch.** `/phone hangup` ends the live call within about a second.
 - **Secrets only from environment variables.** Never logged, never in the image, never in tool output.
 
-## Two modes
+## Call modes
 
 | | Twilio mode | Web phone mode |
 |---|---|---|
@@ -64,7 +64,11 @@ Text version: you ask, the agent prepares a card, you approve, the bridge dials 
 
 **Twilio.** Real calls. Two lessons from live testing: a Twilio **trial** account cannot run custom call instructions (calls play a trial message instead), and an **upgraded** account needs an approved Trust Hub customer profile (KYC) before you can place calls from your number. Plan for that before demo day.
 
-**Web phone.** No telephony account at all. The agent "rings" by posting a link in your chat; you open it, tap **Answer**, allow the mic, and play the callee. The full pipeline is the same (approval, disclosure, allowlist, quiet hours, mid-call questions, transcript). Use headphones; the link works once; an unanswered link ends as `no_answer` with no redial. Mode is picked by `HERMES_PHONE_MODE` (`web` or `twilio`), or automatically: Twilio when fully configured, else web.
+**Web phone.** No telephony account at all. The agent "rings" by posting a link in your chat; you open it, tap **Answer**, allow the mic, and play the callee. The full pipeline is the same (approval, disclosure, allowlist, quiet hours, mid-call questions, transcript). Use headphones; the link works once; an unanswered link ends as `no_answer` with no redial.
+
+**ElevenLabs.** Set `HERMES_PHONE_MODE=elevenlabs` to use a hosted ElevenLabs agent on a Twilio number. Hermes still owns the brief, dial approval, owner SMS, and result. A proposed change goes to the owner by SMS with 30 seconds to answer. If time runs out, the agent gathers alternatives and ends the call. Hermes texts the available options to the owner. See [ElevenLabs setup](docs/ELEVENLABS.md).
+
+Set `HERMES_PHONE_MODE` to select a provider explicitly. Automatic selection uses Twilio when fully configured and web phone when only the OpenAI and public URL settings are present.
 
 ## Quick start
 
@@ -84,7 +88,7 @@ The `Dockerfile` builds `nousresearch/hermes-agent` plus this plugin and runs th
 | `HERMES_PHONE_TEST_ALLOWLIST` | yes | Comma-separated E.164 numbers that may be dialed; empty refuses all |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS` | yes | Bot token and numeric Telegram user ids (unset denies everyone) |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | Twilio mode | Credentials and caller id (E.164) |
-| `HERMES_PHONE_MODE` | optional | `web` or `twilio` |
+| `HERMES_PHONE_MODE` | optional | `web`, `twilio`, or opt-in `elevenlabs` |
 | `HERMES_PHONE_TRUST_PROXY` | optional | `1` = rate-limit web-phone routes on `X-Forwarded-For` (only behind a proxy that sets it; the Railway Dockerfile sets it). Default: the socket peer address |
 | `HERMES_PHONE_USER_NAME`, `HERMES_PHONE_CALLBACK_NUMBER` | recommended / optional | Who the agent calls for; callback number it may give |
 | `HERMES_PHONE_QUESTION_TIMEOUT_S`, `_MAX_DURATION_S`, `_DAILY_CALL_LIMIT`, `_VOICE`, `_MODEL` | optional | Other plugin settings |

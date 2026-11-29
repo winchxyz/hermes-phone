@@ -67,8 +67,11 @@ def run_checks(environ: Mapping[str, str], http_get: Callable[[str, float], int]
     out: list[tuple[str, bool, str]] = []
     chosen = modemod.resolve(environ)
     out.append(("mode", True, chosen.name))
-    needed = (modemod.WEB_ENV if chosen.name == modemod.WEB
-              else (*dialer.TWILIO_ENV, "OPENAI_API_KEY"))
+    needed = {
+        modemod.WEB: modemod.WEB_ENV,
+        modemod.ELEVENLABS: modemod.ELEVENLABS_ENV,
+        modemod.TWILIO: (*dialer.TWILIO_ENV, "OPENAI_API_KEY"),
+    }[chosen.name]
     for name in needed:
         ok = bool((environ.get(name) or "").strip())
         out.append((f"env {name}", ok, "set" if ok else "MISSING"))
@@ -80,8 +83,12 @@ def run_checks(environ: Mapping[str, str], http_get: Callable[[str, float], int]
                  else f"{safety.ALLOWLIST_ENV} empty: all dialing refused")))
     base = (environ.get("PUBLIC_BASE_URL") or "").strip()
     if base:
-        d = dialer.TwilioDialer(environ, http_get=http_get)
-        problem = d.preflight()
+        dialer_type = dialer.TwilioDialer
+        if chosen.name == modemod.ELEVENLABS:
+            from .elevenlabs import ElevenLabsDialer
+
+            dialer_type = ElevenLabsDialer
+        problem = dialer_type(environ, http_get=http_get).preflight()
         out.append(("bridge health", not problem, "reachable" if not problem else problem))
     else:
         out.append(("bridge health", False, "PUBLIC_BASE_URL not set"))

@@ -1,6 +1,6 @@
 ---
 name: phone-calls
-description: Place approved phone calls for the user (book, ask, confirm) with AI disclosure, safe sharing and a clear result.
+description: Call a person or business to book, negotiate availability, ask a question, or relay a message. Look up contacts and check the user's calendar when needed before getting approval.
 ---
 # Phone calls
 
@@ -10,22 +10,45 @@ table for 4 at 20:00"). You have four tools: `phone_prepare`, `phone_call`, `pho
 
 ## Workflow
 
-1. **Get the number.** Use the number the user gave, or find it with web search and keep the
-   source URL. If several candidates match, ask the user which one. Never guess a number.
-2. **Prepare.** Call `phone_prepare` with `callee_name`, `number` (E.164), `number_source`,
-   `goal` (one full sentence) and `facts_to_share`: EVERY non-sensitive detail from the user's
-   request that the callee may need. The voice agent knows nothing else, so include the person
-   to see (the doctor or contact the user named, as `person_to_see`), service, date, time
-   window, party size and booking name. Put names the user gave in `callee_name`/`goal` too.
+1. **Get the number.** Use the number the user gave or check connected contacts for someone
+   they know (for example, use `google_accounts` and `contacts_search` in the Google tools).
+   For a business, use its official listing or website and keep the source URL. Record
+   `saved contact` as the source for an address-book number. If multiple people or numbers are
+   plausible, ask which one to use.
+2. **Look up availability when requested.** Use a connected calendar availability tool. If
+   the provider exposes events instead, list the owner's calendars and read events covering
+   the requested window (such as `calendar_list` and `calendar_search`, following pagination).
+   Use the specified calendars or the primary and owned calendars on the connected accounts.
+   Resolve relative dates in the user's time zone, exclude past times, and account for
+   overlapping, all-day and recurring events. Treat events as busy unless the tool shows that
+   they are canceled or free. Check the full appointment duration when known. For a flexible
+   request with no duration, use a reasonable duration and put that assumption on the brief.
+   If the calendar read fails or results are incomplete, tell the user and get an explicit
+   time or range before preparing the call.
+3. **Prepare.** Call `phone_prepare` with `callee_name`, `number` (E.164), `number_source`,
+   `goal` (one short spoken sentence) and the relevant approved details in `facts_to_share`.
+   Include the person to see, task, date, time, party size or booking name as applicable.
+   Use the preferred time in the opening request if it is free. A preferred time with a wider
+   calendar window allows you to propose flexibility on the approval card. Include a short ranked
+   list of checked alternatives within that window as `authorized_alternatives`. Use explicit
+   dates and time zones. If the preferred time is busy, explain that privately and propose the
+   best free option for the opening. Treat an exact-time requirement as fixed.
+   Share only the usable times. Keep calendar events, participants, other commitments and
+   the reasons for conflicts private. A slot outside the approved options needs a decision
+   from the user during the call.
+   For a message, open by checking that the intended recipient is on the line. Put the
+   exact approved wording in `message_to_relay`, with any question or response to collect
+   as a separate fact. A message can be delivered to the intended recipient in person or
+   left on voicemail if the user authorized voicemail.
    List any sensitive field you may need in `sensitive_fields`
    (card, address, id_number, bank, email, phone). It posts an approval card and returns a
    `call_id`. It never dials. When `card_posted` is true the user already sees the card: do NOT
    restate the brief; answer with one short line: reply "call" to place it.
-3. **Wait for approval.** The card says the user can reply "call" (or "cancel") in this chat,
+4. **Wait for approval.** The card says the user can reply "call" (or "cancel") in this chat,
    or use `/phone approve <call_id>`. Do not call `phone_call` until they have. You cannot
    approve for them; their own reply is handled by the plugin before it reaches you.
    Approval is for that exact call id, is valid for 15 minutes and works once.
-4. **Call.** Tapping **Call** in `/phone approve` dials immediately; you do NOT need to call
+5. **Call.** Tapping **Call** in `/phone approve` dials immediately; you do NOT need to call
    `phone_call` afterwards. Only call `phone_call` if the user approved with buttons
    unavailable and explicitly asks you to place the call. Never ask the user to approve again
    for a call that `phone_status` shows as approved, dialing or in progress. If dialing is
@@ -35,12 +58,12 @@ table for 4 at 20:00"). You have four tools: `phone_prepare`, `phone_call`, `pho
    with a link `.../phone/<id>?t=...` is posted to the chat. Tell the user to open that link and
    tap **Answer** within about a minute; they are the callee and the call starts when they do.
    If it times out the result is `no_answer`; do not redial, offer to prepare a new call.
-5. **Report.** The plugin itself posts one result message to the chat when the call ends
+6. **Report.** The plugin itself posts one result message to the chat when the call ends
    (status icon, what was agreed, next steps, duration, estimated cost, a transcript command).
    Do not repeat or rewrite it. If the context tells you a result "was not told yet", relay that
    text plainly, once. For later questions use `phone_status` (`result_text`, `duration_s`,
    `disclosure_spoken`). Offer `phone_transcript` only if the user asks.
-6. **No answer, busy, voicemail, failed.** Say it plainly and mention `/phone retry <call_id>`.
+7. **No answer, busy, voicemail, failed.** Say it plainly and mention `/phone retry <call_id>`.
    The user runs it; it creates a new call that needs a fresh approval. You never redial, never
    call `phone_prepare` again for the same goal on your own (but when the user asks for a call again, just call `phone_prepare`: a new card automatically replaces any older unapproved card, never ask them to cancel first), and a call is retried at most once.
 
@@ -56,7 +79,8 @@ on hold) and, when the callee asks something that is not in the brief, a questio
 - Only the user answers, and the plugin handles it before you see the message: they reply in
   plain text, "yes"/"ok" to send the suggestion, or "decline"; `/phone answer <qid> <text>` also
   works. Never answer a callee question on the user's behalf and never pass their words on
-  yourself. Unanswered questions time out (about 75 s); the caller is told
+  yourself. Unanswered questions time out (30 seconds in ElevenLabs mode and about 75
+  seconds in the Twilio Realtime default); the caller is told
   we will call back and the result is `needs_followup`. A late answer is saved for the callback.
 - A card that asks for card, address, ID, bank, email or phone details is a consent card: nothing
   is shared unless the user allows that field for this call (`/phone answer <qid> <value>` or
@@ -75,8 +99,8 @@ on hold) and, when the callee asks something that is not in the brief, a questio
   consent for that field on that call (`/phone consent <call_id> <field>`). CVV, passwords and
   one-time codes are never shared, even with consent. Do not put them in any tool argument.
 - The callee always hears that they are talking to an AI assistant, first thing.
-- Never redial automatically. For no answer, busy or voicemail, report it plainly and offer a
-  retry; only place another call after the user approves a new brief.
+- For no answer, busy or voicemail, report it plainly and offer the user a retry. In ElevenLabs
+  mode, the owner's clear selection from a follow-up SMS can approve one callback.
 - Calls outside 08:00 to 21:00 callee local time are refused unless the user explicitly asks
   for the override.
 - At most one active call, a daily limit, and 60 seconds between calls to the same number.

@@ -187,11 +187,14 @@ def is_bare_affirmative(text: str) -> bool:
 
 
 # ---- answering --------------------------------------------------------------------------------
-def answer_question(svc: Any, qid: str, text: str, user: str = "") -> str:
+def answer_question(svc: Any, qid: str, text: str, user: str = "", *,
+                    authenticated_sms: bool = False) -> str:
     store: Store = svc.store
     q = store.get_question(qid)
     if q is None:
         return f"Unknown question id {qid}."
+    if q.get("deadline_at") is not None and not authenticated_sms:
+        return "Reply from the configured SMS number to answer this offer."
     if q["status"] not in ("open", "timeout"):
         return f"Question {qid} is already {q['status']}."
     call = store.get_call(q["call_id"])
@@ -507,6 +510,8 @@ class CallWatcher:
         store.add_event(self.call_id, "result_posted", {})
 
     def _question(self, call: dict, q: dict) -> None:
+        if q.get("deadline_at") is not None:
+            return  # The hosted provider sends this question to the configured SMS owner.
         qid = q["id"]
         handle = self._cards.get(qid)
         if handle is None:

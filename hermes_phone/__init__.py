@@ -37,4 +37,5 @@ def register(ctx: Any) -> None:
     register_skill = getattr(ctx, "register_skill", None)
     if register_skill is not None and SKILL_PATH.exists():
         register_skill(SKILL_NAME, SKILL_PATH,
-                       "How and when to place phone calls for the user, safely.")
+                       "Look up contacts or availability, then call to book, ask, or relay a "
+                       "message using an approved brief.")

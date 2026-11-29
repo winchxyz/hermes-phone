@@ -84,6 +84,7 @@ def expire_if_stale(store: Store, call_id: str, ttl_s: float = APPROVAL_TTL_S) -
         return transition(store, call_id, EXPIRED, reason="approval_ttl")
     if call["state"] == APPROVED:
         appr = store.get_approval(call_id)
-        if appr is None or appr["used_at"] is not None or now >= appr["expires_at"]:
+        # The dialer consumes the approval before it moves the call to DIALING.
+        if appr is None or now >= appr["expires_at"]:
             return transition(store, call_id, EXPIRED, reason="approval_ttl")
     return call

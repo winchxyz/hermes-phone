@@ -35,6 +35,7 @@ def _http_status(url: str, timeout: float) -> int:
 
 class TwilioDialer:
     configured = True
+    health_path = "/healthz"
 
     def __init__(self, environ: Mapping[str, str], *, client: Any = None,
                  http_get: Callable[[str, float], int] | None = None) -> None:
@@ -62,7 +63,7 @@ class TwilioDialer:
 
     def preflight(self) -> str:
         """Empty string when the bridge answers /healthz; otherwise a message. Call-time only."""
-        url = f"{self.base_url}/healthz"
+        url = f"{self.base_url}{self.health_path}"
         try:
             code = self._http_get(url, HEALTH_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001
@@ -70,7 +71,7 @@ class TwilioDialer:
                     f"({type(exc).__name__}). Start it with `hermes phone serve` and check "
                     "your tunnel, then try again. Nothing was dialed.")
         if code != 200:
-            return (f"The media bridge answered HTTP {code} at {self.base_url}/healthz. "
+            return (f"The media bridge answered HTTP {code} at {url}. "
                     "Nothing was dialed.")
         return ""
 

@@ -75,6 +75,9 @@ class BridgeSettings:
             "OPENAI_API_KEY": self.openai_api_key,
             "PUBLIC_BASE_URL": self.public_base_url,
         }
+        chosen = modemod.resolve(self.environ)
+        if chosen.name == modemod.ELEVENLABS:
+            return chosen.missing
         chosen = modemod.resolve({**{k: v for k, v in pairs.items() if v},
                                   modemod.MODE_ENV: self.environ.get(modemod.MODE_ENV, "")})
         if chosen.name == modemod.WEB:  # web phone mode needs no Twilio at all

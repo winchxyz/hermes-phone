@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
-from .. import safety, states
+from .. import mode, safety, states
 from ..store import Store
 from . import realtime as rt
 from . import twilio_io, webroutes
@@ -44,6 +44,12 @@ def create_app(settings: BridgeSettings, *, store: Store | None = None,
     app.state.store = the_store
     app.state.sessions = sessions
     app.state.settings = settings
+
+    if mode.resolve(settings.environ).name == mode.ELEVENLABS:
+        from . import elevenlabs
+
+        elevenlabs.register(app, settings=settings, store=the_store, get_client=get_client)
+        return app
 
     async def verified_form(request: Request) -> dict[str, str] | None:
         params = twilio_io.parse_form(await request.body())
