@@ -238,6 +238,16 @@ def test_question_timeout_is_clamped(ctx, configured, expected, svc):
     assert brief["limits"]["question_timeout_s"] == expected
 
 
+def test_agent_name_setting_reaches_the_spanish_opening_line(ctx, svc):
+    ctx.config["agent_name"] = "María"
+    brief = prepare({"language": "es"})["brief"]
+    assert brief["agent_name"] == "María"
+    assert brief["opening_line"] == (
+        "Hola, soy un asistente de IA llamado María y llamo de parte de Winch.")
+    en = prepare({"language": "en"})["brief"]
+    assert en["opening_line"] == "Hi, this is an AI assistant calling on behalf of Winch."
+
+
 def test_decline_path(qh):
     with live(qh):
         ask(qh, "What is the table pref?", field="pref")
@@ -331,6 +341,26 @@ def test_bridge_rechecks_consent_before_the_model_sees_an_answer(qh):
         wait_for(lambda: outputs(qh))
     assert outputs(qh) == [("f1", {"declined": True, "reason": "no consent"})]
     assert CARD not in json.dumps(qh.rt.sent)
+
+
+def test_spanish_call_speaks_hold_filler_and_callback_lines_in_spanish(qh, clock):
+    p = rt.phrases("es")
+    with live(qh, language="es"):
+        sess = qh.rt.of("session.update")[0]["session"]
+        assert "Speak Spanish (Spain)" in sess["instructions"]
+        assert 'say exactly: "' + p["hold"] + '"' in sess["instructions"]
+        assert p["hold"] in sess["tools"][0]["description"]
+        assert p["timeout"] in sess["instructions"] and rt.HOLD_LINE not in sess["instructions"]
+        ask(qh, "¿Terraza?", field="seating")
+        question_id(qh)
+        time.sleep(0.1)  # let the session enter hold before the clock jumps past the filler
+        clock.advance(16)
+        wait_for(lambda: count(qh, p["filler"]) == 1)
+        filler = [e for e in qh.rt.of("response.create") if e.get("response", {}).get(
+            "instructions", "").endswith(rt.filler_instructions("es"))][0]
+        assert p["filler"] in filler["response"]["instructions"]
+        clock.advance(76)  # question timeout: the callback line is spoken in Spanish too
+        wait_for(lambda: any(p["timeout"] in i for i in instructions(qh)))
 
 
 # ---- fillers ----------------------------------------------------------------------------------

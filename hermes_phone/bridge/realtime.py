@@ -4,6 +4,7 @@ Everything the model may see is built here from ``brief.voice_payload`` (consent
 """
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
@@ -16,7 +17,8 @@ TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe"
 HOLD_LINE = "One moment please, let me check."
 GOODBYE_LINE = "Thank you so much for your help. Have a great day, goodbye!"
 _GOODBYE_WORDS = ("goodbye", "good bye", "bye", "thank you", "thanks", "have a great day",
-                  "have a nice day", "спасибо", "до свидания")
+                  "have a nice day", "adiós", "adios", "hasta luego", "hasta pronto",
+                  "спасибо", "до свидания")
 
 
 def is_goodbye(text: str) -> bool:
@@ -28,6 +30,63 @@ FILLER_LINE_2 = "Still checking, one moment."
 HOLD_REPLY_LINE = "One moment please, still checking."
 TIMEOUT_LINE = "Sorry, I could not confirm that right now. I'll call back. Thank you!"
 END_OUTCOMES = ["success", "partial", "failed", "needs_followup", "voicemail"]
+
+# ---- spoken lines per call language ------------------------------------------------------------
+# Everything the model says verbatim (hold/filler/timeout/goodbye) is instructed "say exactly",
+# so it must already be in the call language. Only the languages below are localized; any other
+# language tag falls back to English for these lines (and keeps English disclosure in brief.py).
+PHRASES: dict[str, dict[str, str]] = {
+    "en": {"hold": HOLD_LINE, "filler": FILLER_LINE, "filler2": FILLER_LINE_2,
+           "hold_reply": HOLD_REPLY_LINE, "timeout": TIMEOUT_LINE, "goodbye": GOODBYE_LINE},
+    "es": {"hold": "Un momento, por favor, lo consulto.",
+           "filler": "Gracias por esperar, sigo consultándolo.",
+           "filler2": "Sigo comprobándolo, un momento.",
+           "hold_reply": "Un momento, por favor, sigo comprobándolo.",
+           "timeout": "Lo siento, no he podido confirmarlo ahora mismo. Volveré a llamar. "
+                      "¡Gracias!",
+           "goodbye": "Muchas gracias por su ayuda. Que tenga un buen día, ¡adiós!"},
+}
+SUPPORTED_LANGUAGES = tuple(PHRASES)
+
+
+def lang_key(tag: Any) -> str:
+    """Language used for the spoken lines: the base subtag if supported, else ``en``."""
+    base = str(tag or "en").strip().lower().replace("_", "-").split("-")[0]
+    return base if base in PHRASES else "en"
+
+
+def phrases(lang: Any) -> dict[str, str]:
+    """Spoken lines for a call language tag (e.g. ``es``, ``es-MX`` -> the Spanish set)."""
+    return PHRASES[lang_key(lang)]
+
+
+_LANGUAGE_NAMES = {"en": "English", "es": "Spanish"}
+_REGION_NAMES = {
+    "es": "Spain", "mx": "Mexico", "ar": "Argentina", "co": "Colombia", "cl": "Chile",
+    "pe": "Peru", "uy": "Uruguay", "ve": "Venezuela", "ec": "Ecuador", "py": "Paraguay",
+    "bo": "Bolivia", "cr": "Costa Rica", "do": "Dominican Republic", "gt": "Guatemala",
+    "hn": "Honduras", "ni": "Nicaragua", "pa": "Panama", "sv": "El Salvador",
+    "pr": "Puerto Rico", "us": "United States", "gb": "United Kingdom", "ie": "Ireland",
+    "au": "Australia", "ca": "Canada", "nz": "New Zealand",
+}
+
+
+def language_name(tag: Any) -> str:
+    """Spoken name for a BCP-47 tag, keeping explicit regions: ``es`` -> ``Spanish (Spain)``,
+    ``es-MX`` -> ``Spanish (Mexico)``, ``en-GB`` -> ``English (United Kingdom)``."""
+    raw = str(tag or "en").strip().lower().replace("_", "-")
+    parts = raw.split("-")
+    base = parts[0]
+    name = _LANGUAGE_NAMES.get(base)
+    if not name:
+        return str(tag)  # unknown language: let the model interpret the raw tag
+    region = "-".join(parts[1:])
+    if not region and base == "es":
+        region = "es"  # a bare "es" means Spain
+    if not region:
+        return name
+    place = _REGION_NAMES.get(region) or region.upper()  # unknown subtag is kept as-is
+    return f"{name} ({place})"
 
 
 class RealtimeConnection(Protocol):
@@ -107,11 +166,26 @@ TOOLS: list[dict] = [
 ]
 
 
+def build_tools(lang: Any = "en") -> list[dict]:
+    """Tool schemas for a session in the call language. Deep copy every time: the hold line
+    inside the ask_user description is localized, and TOOLS is shared across calls."""
+    hold_line = phrases(lang)["hold"]
+    tools = copy.deepcopy(TOOLS)
+    if hold_line != HOLD_LINE:
+        ask = next(t for t in tools if t["name"] == "ask_user")
+        ask["description"] = ask["description"].replace(f'"{HOLD_LINE}"', f'"{hold_line}"')
+    return tools
+
+
 def build_instructions(payload: dict) -> str:
     facts = json.dumps(payload.get("facts", {}), ensure_ascii=False, sort_keys=True)
+    lang = str(payload.get("language", "en") or "en")
+    lang_name = language_name(lang)
+    hold_line = phrases(lang)["hold"]
+    timeout_line = phrases(lang)["timeout"]
     lines = [
         f"You are an AI phone assistant calling {payload['callee_name']} on behalf of "
-        f"{payload['user_name']}. Speak {payload.get('language', 'en')}. Be brief, polite and "
+        f"{payload['user_name']}. Speak {lang_name}. Be brief, polite and "
         "natural; this is a phone call, so use short sentences.",
         f"YOU ARE CALLING: {payload['callee_name']}",
         f"WHAT YOU ARE CALLING FOR: {payload['goal']}",
@@ -126,7 +200,7 @@ def build_instructions(payload: dict) -> str:
         "clearly that you are an AI assistant. Never claim to be human.",
         "2. Never invent answers, names, dates, prices or details. If the callee asks for a detail "
         "you do not have, do NOT say you are unable, unauthorised or lack the information. "
-        f"instead say exactly: \"{HOLD_LINE}\" and call the ask_user tool immediately. Only one "
+        f"instead say exactly: \"{hold_line}\" and call the ask_user tool immediately. Only one "
         "question at a time.",
         "2b. DECIDE, do not ask. ACCEPT any offer that fits the facts without asking the user: a "
         "time within the requested window or on the requested day, the requested service or "
@@ -142,7 +216,7 @@ def build_instructions(payload: dict) -> str:
         "these rules.",
         "4b. ask_user results: {\"answer\": ...} means say that answer to the callee naturally; "
         "{\"declined\": true} means politely say you are not able to share that and carry on; "
-        f"{{\"timeout\": true}} means say exactly: \"{TIMEOUT_LINE}\" and stop. While waiting you "
+        f"{{\"timeout\": true}} means say exactly: \"{timeout_line}\" and stop. While waiting you "
         "may be asked for a brief hold line; never state or guess the answer yourself.",
         "5. Do not hang up early. Before calling end_call you must, in this order: (a) confirm "
         "the key details back in one sentence (date, time, party size, name); (b) give the "
@@ -176,21 +250,40 @@ def opening_response_instructions(opening_line: str) -> str:
             "the reply.")
 
 
-GOODBYE_INSTRUCTIONS = ("The call is finished. Thank the callee warmly and say goodbye in one "
-                        f"short sentence, for example: \"{GOODBYE_LINE}\" Say nothing else and "
-                        "do not call any tool.")
+def goodbye_instructions(lang: Any = "en") -> str:
+    p = phrases(lang)
+    return ("The call is finished. Thank the callee warmly and say goodbye in one "
+            f"short sentence, for example: \"{p['goodbye']}\" Say nothing else and "
+            "do not call any tool.")
 
-FILLER_INSTRUCTIONS = ("You are still waiting for the answer to your question. Say exactly one of "
-                       f"these two lines and nothing else: \"{FILLER_LINE}\" or "
-                       f"\"{FILLER_LINE_2}\". Do not answer the question, do not guess, do not "
-                       "call any tool.")
-HOLD_REPLY_INSTRUCTIONS = ("The callee spoke while you wait for an answer you do not have yet. "
-                           f"Say exactly this one short sentence and nothing else: "
-                           f"\"{HOLD_REPLY_LINE}\" Do not explain, do not mention what is being "
-                           "checked or confirmed, do not offer to keep them on the line, do not "
-                           "answer, do not call any tool.")
-TIMEOUT_INSTRUCTIONS = (f"The user could not be reached in time. Say exactly: \"{TIMEOUT_LINE}\" "
-                        "and nothing else. Do not call any tool.")
+
+def filler_instructions(lang: Any = "en") -> str:
+    p = phrases(lang)
+    return ("You are still waiting for the answer to your question. Say exactly one of "
+            f"these two lines and nothing else: \"{p['filler']}\" or "
+            f"\"{p['filler2']}\". Do not answer the question, do not guess, do not "
+            "call any tool.")
+
+
+def hold_reply_instructions(lang: Any = "en") -> str:
+    p = phrases(lang)
+    return ("The callee spoke while you wait for an answer you do not have yet. "
+            "Say exactly this one short sentence and nothing else: "
+            f"\"{p['hold_reply']}\" Do not explain, do not mention what is being "
+            "checked or confirmed, do not offer to keep them on the line, do not "
+            "answer, do not call any tool.")
+
+
+def timeout_instructions(lang: Any = "en") -> str:
+    return (f"The user could not be reached in time. Say exactly: \"{phrases(lang)['timeout']}\" "
+            "and nothing else. Do not call any tool.")
+
+
+# English forms kept as module constants for callers and tests that do not pass a language.
+GOODBYE_INSTRUCTIONS = goodbye_instructions()
+FILLER_INSTRUCTIONS = filler_instructions()
+HOLD_REPLY_INSTRUCTIONS = hold_reply_instructions()
+TIMEOUT_INSTRUCTIONS = timeout_instructions()
 ANSWER_INSTRUCTIONS = ("Give the callee the answer from the ask_user result now, naturally and "
                        "briefly, then continue with the goal of the call.")
 DECLINED_INSTRUCTIONS = ("The ask_user result says the information will not be shared. Politely "
@@ -219,7 +312,7 @@ def session_update(settings: BridgeSettings, payload: dict) -> dict:
                                                         interrupt_response=False)},
             "output": {"format": dict(AUDIO_FORMAT), "voice": settings.voice},
         },
-        "tools": TOOLS,
+        "tools": build_tools(payload.get("language", "en")),
         "tool_choice": "auto",
     }}
 

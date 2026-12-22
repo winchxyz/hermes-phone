@@ -303,13 +303,15 @@ def _phone_prepare(args: Any, kwargs: Mapping[str, Any], retry_of: str = "") -> 
         return _error(quiet.reason, quiet_hours=True)
 
     user_name = str(svc.config("user_name", "") or "")
+    agent_name = str(svc.config("agent_name", "") or "")
     brief = briefmod.build_brief(
         callee_name=callee, number=e164, number_source=source, goal=goal, facts=facts,
         sensitive_requested=requested, granted=set(), user_name=user_name,
         max_duration_s=max_duration, record=record, leave_voicemail=voicemail,
         language=language, quiet_hours_override=override,
         question_timeout_s=svc.config_int("question_timeout_s",
-                                          briefmod.DEFAULT_QUESTION_TIMEOUT_S))
+                                          briefmod.DEFAULT_QUESTION_TIMEOUT_S),
+        agent_name=agent_name)
     call_id = "c" + uuid.uuid4().hex[:8]
     stored = dict(brief, facts_raw=facts, sensitive_requested=requested)
     store = svc.store

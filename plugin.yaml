@@ -42,6 +42,9 @@ config_schema:
   user_name:
     type: string
     description: "Name the agent says it calls on behalf of"
+  agent_name:
+    type: string
+    description: "Name the assistant introduces itself with, used in the Spanish opening line"
   callback_number:
     type: string
     description: "Callback number the agent may give, E.164"

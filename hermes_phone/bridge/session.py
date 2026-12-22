@@ -45,6 +45,7 @@ class CallSession:
         self.started_at = clock()
         self.max_duration_s = int(call["brief"]["limits"]["max_duration_s"])
         self.payload = briefmod.voice_payload(call, store.consents(self.call_id))
+        self.lang = self.payload.get("language", "en")
         # playback tracking (barge-in)
         self.latest_media_ts = 0
         self.item_id = ""
@@ -303,7 +304,8 @@ class CallSession:
         self._last_hold_at = self.clock()
         self.store.add_event(self.call_id, "hold_reply", {"question_id": self._question_id})
         await self._rt_send({"type": "response.create", "response": {
-            "instructions": self._ctx(rt.HOLD_REPLY_INSTRUCTIONS), "tool_choice": "none"}})
+            "instructions": self._ctx(rt.hold_reply_instructions(self.lang)),
+            "tool_choice": "none"}})
 
     async def _answer_fn(self, fn_call_id: str, output: dict, instructions: str = "",
                          *, end_hold: bool = True) -> None:
@@ -399,7 +401,8 @@ class CallSession:
                     self._last_hold_at = now
                     self.store.add_event(self.call_id, "hold_filler", {"question_id": qid})
                     await self._rt_send({"type": "response.create", "response": {
-                        "instructions": self._ctx(rt.FILLER_INSTRUCTIONS), "tool_choice": "none"}})
+                        "instructions": self._ctx(rt.filler_instructions(self.lang)),
+                        "tool_choice": "none"}})
                 await asyncio.sleep(self.settings.question_poll_s)
         except asyncio.CancelledError:
             raise
@@ -432,7 +435,7 @@ class CallSession:
             "question_id": qid, "duration_s": int(self.clock() - self.started_at)},
             "needs_followup")
         self._closing_since = self.clock()  # before sending: its response events may race us
-        await self._answer_fn(fn_call_id, {"timeout": True}, rt.TIMEOUT_INSTRUCTIONS)
+        await self._answer_fn(fn_call_id, {"timeout": True}, rt.timeout_instructions(self.lang))
 
     def _close_open_questions(self) -> None:
         """The call is over: nobody is waiting any more, so an answer now is a late one."""
@@ -453,7 +456,7 @@ class CallSession:
             return
         self._closing_since = self.clock()  # before sending: its response events may race us
         await self._rt_send({"type": "response.create", "response": {
-            "instructions": self._ctx(rt.GOODBYE_INSTRUCTIONS), "tool_choice": "none"}})
+            "instructions": self._ctx(rt.goodbye_instructions(self.lang)), "tool_choice": "none"}})
 
     def _tool_end_call(self, args: dict) -> dict:
         outcome = str(args.get("outcome") or "")
