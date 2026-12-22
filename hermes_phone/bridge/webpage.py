@@ -99,6 +99,9 @@ APP_JS = r"""
   const $ = (id) => document.getElementById(id);
   const token = new URLSearchParams(location.search).get('t') || '';
   const callId = document.body.getAttribute('data-call');
+  // The bridge may be mounted under a path prefix (PUBLIC_BASE_URL with a sub-path):
+  // derive it from this page's own path (/<prefix>/phone/<id>) so fetch/ws stay under it.
+  const basePath = location.pathname.replace(/\/phone\/[^/]+\/?$/, '');
   let ac = null, ws = null, stream = null, proc = null, src = null, streamSid = '';
   let chunk = 0, playHead = 0, sources = [], marks = [], timer = null, wake = null, over = false;
 
@@ -181,7 +184,7 @@ APP_JS = r"""
     streamSid = 'MW' + Array.from(crypto.getRandomValues(new Uint8Array(8)),
       (b) => ('0' + b.toString(16)).slice(-2)).join('');
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host
-      + '/media/' + encodeURIComponent(callId));
+      + basePath + '/media/' + encodeURIComponent(callId));
     ws.onopen = () => {
       send({ event: 'connected', protocol: 'Call', version: '1.0.0' });
       send({ event: 'start', sequenceNumber: '1', streamSid: streamSid, start: {
@@ -229,7 +232,7 @@ APP_JS = r"""
       await resumed;
       try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
       status('Connecting...');
-      const r = await fetch('/phone/' + encodeURIComponent(callId) + '/answer', {
+      const r = await fetch(basePath + '/phone/' + encodeURIComponent(callId) + '/answer', {
         method: 'POST', cache: 'no-store', credentials: 'omit',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: token }) });
       if (!r.ok) throw new Error('link');

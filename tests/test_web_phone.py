@@ -255,6 +255,33 @@ def test_callee_name_is_escaped_in_the_page():
     assert "<script>x</script>" not in html and "&lt;script&gt;" in html
 
 
+def test_page_prefixed_urls_use_the_derived_base_path(web):
+    # The bridge may be mounted under a path prefix: both the answer POST and the media
+    # WebSocket must be built from basePath, never from a root-absolute literal.
+    html = webpage.render_page(call_id="c1", callee="Callee", nonce="n")
+    assert "const basePath = location.pathname.replace(" in html
+    assert "basePath + '/media/' + encodeURIComponent(callId)" in html
+    assert "fetch(basePath + '/phone/' + encodeURIComponent(callId) + '/answer'" in html
+    assert "fetch('/phone/'" not in html and "location.host\n      + '/media/'" not in html
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_base_path_derivation_under_node():
+    # Evaluate the real expression from APP_JS for root, single and nested prefixes.
+    expr = next(line.strip() for line in webpage.APP_JS.splitlines() if "const basePath" in line)
+    assign = expr.replace("const ", "var ", 1)
+    paths = {"/phone/c1": "", "/phone/c1/": "", "/hp/phone/c1": "/hp",
+             "/hp/nested/phone/c1": "/hp/nested", "/hp/phone/c1/": "/hp"}
+    script = (
+        "var out = {};\n"
+        "function base(p) { var location = {pathname: p}; " + assign + " return basePath; }\n"
+        "for (const p of " + json.dumps(list(paths)) + ") out[p] = base(p);\n"
+        "console.log(JSON.stringify(out));\n"
+    )
+    run = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    assert json.loads(run.stdout) == paths
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_js_codec_round_trips_under_node(tmp_path):
     script = webpage.CODEC_JS + r"""
